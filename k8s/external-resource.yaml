@@ -1,0 +1,107 @@
+# create headless service for external resource
+apiVersion: v1
+kind: Service
+metadata:
+  name: httpbin-external-svc
+spec:
+  type: ExternalName
+  externalName: httpbin.org
+---
+# # Alternatively create headless service for external resource
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: httpbin-external-svc
+# spec:
+#   # Headless service
+#   clusterIP: None
+#   ports:
+#   - port: 80
+# ---
+# apiVersion: v1
+# kind: Endpoints
+# metadata:
+#   name: httpbin-external-svc
+# subsets:
+#   - addresses:
+#     # httpbin.org public IP address
+#     - ip: 54.221.78.73
+#     ports:
+#       - port: 80
+---
+# OAuth2-Proxy to proxy to external resource
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: httpbin-proxy
+spec:
+  selector:
+    matchLabels:
+      app: httpbin-proxy
+  template:
+    metadata:
+      labels:
+        app: httpbin-proxy
+    spec:
+      containers:
+      - name: oauth2-proxy
+        image: quay.io/oauth2-proxy/oauth2-proxy:v7.2.1
+        resources:
+          limits:
+            memory: "48Mi"
+            cpu: "500m"
+        envFrom:
+        - configMapRef:
+            name: oauth2-proxy-common-config
+        - configMapRef:
+            name: oauth2-proxy-redis-config
+        - secretRef:
+            name: oauth2-proxy-common-secrets
+        env:
+        - name: OAUTH2_PROXY_UPSTREAMS
+          value: "http://httpbin-external-svc"
+        - name: OAUTH2_PROXY_REDIS_CONNECTION_URL
+          value: "redis://redis-svc:6379/1"
+        args:
+        - "--email-domain=*"
+        - "--skip-provider-button=true"
+        - "--provider=oidc"
+        - "--insecure-oidc-allow-unverified-email=true"
+        - "--http-address=0.0.0.0:4180"
+        # Pass ID token in 'Authorization' header to upstream
+        - "--pass-authorization-header=true"
+        # Pass Access Token as 'X-Auth-Request-Access-Token' to upstream
+        - "--pass-access-token=true"
+        ports:
+        - containerPort: 4180
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: httpbin-proxy-svc
+spec:
+  selector:
+    app: httpbin-proxy
+  ports:
+  - port: 4180
+---
+# Ingress to expose httpbin proxy
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: httpbin-proxy-ingress
+  annotations:
+    # Fix for 'upstream sent too big header while reading response header from upstream'
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "8k"
+spec:
+  rules:
+  - host: proxy.127.0.0.1.nip.io
+    http:
+      paths:
+      - pathType: Prefix
+        path: /
+        backend:
+          service:
+            name: httpbin-proxy-svc
+            port:
+              number: 4180

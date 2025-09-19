@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+spec:
+  selector:
+    matchLabels:
+      app: server
+  template:
+    metadata:
+      labels:
+        app: server
+    spec:
+      # Use host aliases for local development
+      # hostAliases:
+      # - ip: "172.20.80.1"
+      #   hostnames:
+      #   - "keycloak.127.0.0.1.nip.io"
+      containers:
+      - name: server
+        image: kennethreitz/httpbin
+        resources:
+          limits:
+            memory: "64Mi"
+            cpu: "500m"
+        ports:
+        - containerPort: 80
+      - name: oauth2-proxy
+        image: quay.io/oauth2-proxy/oauth2-proxy:v7.2.1
+        resources:
+          limits:
+            memory: "64Mi"
+            cpu: "500m"
+        envFrom:
+        - configMapRef:
+            name: oauth2-proxy-common-config
+        - configMapRef:
+            name: oauth2-proxy-redis-config
+        - secretRef:
+            name: oauth2-proxy-common-secrets
+        env:
+        - name: OAUTH2_PROXY_UPSTREAMS
+          value: "http://localhost"
+        - name: OAUTH2_PROXY_REDIS_CONNECTION_URL
+          value: "redis://redis-svc:6379/0"
+        args:
+        - "--email-domain=*"
+        - "--skip-provider-button=true"
+        - "--provider=oidc"
+        - "--insecure-oidc-allow-unverified-email=true"
+        - "--http-address=0.0.0.0:4180"
+        ports:
+        - containerPort: 4180
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server-svc
+spec:
+  selector:
+    app: server
+  ports:
+  - port: 4180
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sidecar-ingress
+  annotations:
+    # Fix for 'upstream sent too big header while reading response header from upstream'
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "8k"
+spec:
+  rules:
+  - host: sidecar.127.0.0.1.nip.io
+    http:
+      paths:
+      - pathType: Prefix
+        path: "/"
+        backend:
+          service:
+            name: server-svc
+            port:
+              number: 4180
